@@ -4,7 +4,8 @@ Local-first, read-only monitor that checks whether personal automations still pr
 **useful output**, not just whether their jobs exited with code 0.
 
 Phase 1 covers contract validation, JSONL and SQLite freshness, runtime ownership
-conflicts, incident history and a static HTML report.
+conflicts, incident history and a static HTML report. Phase 2 adds a read-only import of
+GitHub Actions runs.
 
 ## Quick start
 
@@ -40,6 +41,29 @@ duplicate keys are errors.
 
 Without `expected_entities`, entities are discovered from the data. An entity that
 disappears from the source is then no longer checked, so list the ones you depend on.
+
+## GitHub Actions
+
+```yaml
+github_actions:
+  repo: owner/name
+  workflows: [monitor.yml]
+```
+
+```shell
+uv run soloops import-actions ops-contract.yaml --db radar.db
+```
+
+Stores the latest run of each workflow: result, trigger, start, duration and link. It covers
+every trigger and branch, so a workflow that also runs on pull requests may show one of those.
+
+- Only `GET` requests are sent. `check` and `report` stay offline.
+- Public repositories need no token. For private ones, set `GITHUB_TOKEN` to a fine-grained
+  token with read-only Actions permission. It is never stored or printed.
+- If a workflow cannot be read, its previous run is kept, the others are still imported and
+  the command exits 1. The report shows when each run was imported.
+- Duration is approximate: it ends at the last update GitHub reports for the run.
+- A failed workflow is shown in the report but does not open an incident yet.
 
 ## Behavior
 

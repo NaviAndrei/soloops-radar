@@ -20,6 +20,12 @@ from pydantic import (
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")]
 SqlIdentifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
 NonEmptyStr = Annotated[str, StringConstraints(min_length=1, strip_whitespace=True)]
+# These two become parts of a GitHub API path.
+RepoName = Annotated[
+    str,
+    StringConstraints(pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9._-]*[A-Za-z0-9_-][A-Za-z0-9._-]*$"),
+]
+WorkflowFile = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]+\.ya?ml$")]
 EntityName = Annotated[str, StringConstraints(pattern=r"^[^@\s]([^\r\n]*\S)?$")]
 
 
@@ -43,6 +49,16 @@ class Runtime(StrictModel):
     active: bool
     owns_jobs: list[NonEmptyStr] = Field(default_factory=list)
     owns_channels: list[NonEmptyStr] = Field(default_factory=list)
+
+
+class GitHubActions(StrictModel):
+    repo: RepoName
+    workflows: list[WorkflowFile] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _check_workflows(self) -> Self:
+        _reject_duplicates("workflow", self.workflows)
+        return self
 
 
 class FreshnessCheck(StrictModel):
@@ -93,13 +109,14 @@ class Contract(StrictModel):
     project: Project
     runtimes: list[Runtime] = Field(default_factory=list)
     checks: list[Check] = Field(default_factory=list)
+    github_actions: GitHubActions | None = None
 
     @model_validator(mode="after")
     def _check_unique_ids(self) -> Self:
         _reject_duplicates("runtime id", (runtime.id for runtime in self.runtimes))
         _reject_duplicates("check id", (check.id for check in self.checks))
-        if not self.runtimes and not self.checks:
-            raise ValueError("declare at least one runtime or check")
+        if not self.runtimes and not self.checks and self.github_actions is None:
+            raise ValueError("declare at least one runtime, check or workflow")
         return self
 
 

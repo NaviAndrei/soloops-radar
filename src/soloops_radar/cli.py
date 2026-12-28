@@ -1,6 +1,7 @@
-"""Command line interface: validate, check, report."""
+"""Command line interface: validate, check, import-actions, report."""
 
 import io
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -9,8 +10,21 @@ from typing import Annotated, NoReturn
 import typer
 
 from soloops_radar.checkers import CheckResult, run_checks
-from soloops_radar.clock import Clock, fixed_clock, format_utc, parse_utc, system_clock
+from soloops_radar.clock import (
+    Clock,
+    fixed_clock,
+    format_duration,
+    format_utc,
+    parse_utc,
+    system_clock,
+)
 from soloops_radar.contract import Contract, ContractError, load_contract
+from soloops_radar.github_actions import (
+    ImportFailure,
+    WorkflowRun,
+    clean_token,
+    fetch_latest_run,
+)
 from soloops_radar.incidents import IncidentStore, RunOutcome, StateError
 from soloops_radar.report import render_report
 
@@ -51,10 +65,7 @@ def check(contract_path: ContractPath, db: DbPath, now: NowText = None) -> None:
     """Run all checks and update incidents. Exits 0 even when incidents are active."""
     contract = _load(contract_path)
     base_dir = contract_path.resolve().parent
-    protected = {item.resolve_path(base_dir) for item in contract.checks}
-    if db.resolve() in protected | {contract_path.resolve()}:
-        _fail(f"--db must not point to a monitored source or the contract: {db}")
-
+    _protect_sources(contract, contract_path, db)
     moment = _clock(now)()
     results = run_checks(contract, base_dir, moment)
     try:
@@ -64,6 +75,48 @@ def check(contract_path: ContractPath, db: DbPath, now: NowText = None) -> None:
     except StateError as exc:
         _fail(str(exc))
     _print_run(contract, results, outcome, pending, moment)
+
+
+@app.command("import-actions")
+def import_actions(contract_path: ContractPath, db: DbPath) -> None:
+    """Import the latest run of each declared GitHub Actions workflow.
+
+    Only sends GET requests. Reads an optional token from GITHUB_TOKEN. Exits 1 when any
+    workflow could not be read; its previously imported run is kept.
+    """
+    contract = _load(contract_path)
+    source = contract.github_actions
+    if source is None:
+        _fail(f"{contract_path}: no github_actions section in the contract")
+    _protect_sources(contract, contract_path, db)
+    try:
+        token = clean_token(os.environ.get("GITHUB_TOKEN"))
+    except ImportFailure as exc:
+        _fail(str(exc))
+
+    runs: list[WorkflowRun] = []
+    failures: list[str] = []
+    for workflow in source.workflows:
+        try:
+            run = fetch_latest_run(source.repo, workflow, token)
+        except ImportFailure as exc:
+            failures.append(f"{workflow}: {exc}")
+            continue
+        if run is None:
+            typer.echo(f"{workflow}: no runs found")
+            continue
+        runs.append(run)
+        duration = f" in {format_duration(run.duration)}" if run.duration is not None else ""
+        typer.echo(
+            f"{workflow}: {run.result}{duration}, started {format_utc(run.started_at)}, {run.url}"
+        )
+    try:
+        with IncidentStore.open(db) as store:
+            store.record_workflow_runs(contract.project, source, runs, system_clock())
+    except StateError as exc:
+        _fail(str(exc))
+    if failures:
+        _fail("some workflows were not imported\n  " + "\n  ".join(failures))
 
 
 @app.command()
@@ -93,6 +146,13 @@ def _load(path: Path) -> Contract:
         return load_contract(path)
     except ContractError as exc:
         _fail(str(exc))
+
+
+def _protect_sources(contract: Contract, contract_path: Path, db: Path) -> None:
+    base_dir = contract_path.resolve().parent
+    protected = {item.resolve_path(base_dir) for item in contract.checks}
+    if db.resolve() in protected | {contract_path.resolve()}:
+        _fail(f"--db must not point to a monitored source or the contract: {db}")
 
 
 def _clock(now: str | None) -> Clock:

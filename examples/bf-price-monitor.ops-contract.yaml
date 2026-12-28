@@ -7,6 +7,11 @@ project:
   name: Black Friday Price Monitor
   repo: NaviAndrei/bf-price-monitor
 
+# Read by: uv run soloops import-actions (needs network access)
+github_actions:
+  repo: NaviAndrei/bf-price-monitor
+  workflows: [monitor.yml]
+
 runtimes:
   - id: gha-self-hosted
     type: github_actions

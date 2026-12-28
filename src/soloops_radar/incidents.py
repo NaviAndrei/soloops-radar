@@ -17,7 +17,8 @@ from soloops_radar.checkers.base import CheckResult, Evidence
 from soloops_radar.checkers.ownership import OWNERSHIP_CHECK_ID
 from soloops_radar.checkers.sqlite_ro import connect_read_only
 from soloops_radar.clock import format_utc, parse_utc
-from soloops_radar.contract import Project
+from soloops_radar.contract import GitHubActions, Project
+from soloops_radar.github_actions import WorkflowRun
 
 # Forward-only: append new migrations, never edit released ones.
 MIGRATIONS: tuple[tuple[str, ...], ...] = (
@@ -87,6 +88,26 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        """
+        CREATE TABLE workflow_runs (
+            project_id TEXT NOT NULL,
+            project_name TEXT NOT NULL,
+            repo TEXT NOT NULL,
+            workflow TEXT NOT NULL,
+            run_id INTEGER NOT NULL,
+            run_attempt INTEGER NOT NULL,
+            event TEXT NOT NULL,
+            branch TEXT,
+            status TEXT NOT NULL,
+            conclusion TEXT,
+            started_utc TEXT NOT NULL,
+            finished_utc TEXT,
+            imported_utc TEXT NOT NULL,
+            PRIMARY KEY (project_id, workflow)
+        )
+        """,
+    ),
 )
 
 
@@ -145,6 +166,14 @@ class IncidentEvent:
     summary: str
 
 
+@dataclass(frozen=True, slots=True)
+class ImportedRun:
+    project_id: str
+    project_name: str
+    imported_at: datetime
+    run: WorkflowRun
+
+
 class IncidentStore:
     """Owns ``radar.db``. Use as a context manager so the connection is always closed."""
 
@@ -182,7 +211,11 @@ class IncidentStore:
         store = cls(connection)
         try:
             version = store._schema_version()
-            if version != len(MIGRATIONS):
+            if version < len(MIGRATIONS):
+                raise StateError(
+                    f"schema version {version} is outdated; run 'soloops check' to upgrade it"
+                )
+            if version > len(MIGRATIONS):
                 raise StateError(f"schema version {version}, expected {len(MIGRATIONS)}")
         except (sqlite3.Error, StateError) as exc:
             connection.close()
@@ -411,7 +444,80 @@ class IncidentStore:
             (incident_id, notification_type, json.dumps(payload), moment),
         )
 
+    # Workflow runs
+
+    def record_workflow_runs(
+        self,
+        project: Project,
+        source: GitHubActions,
+        runs: Sequence[WorkflowRun],
+        now: datetime,
+    ) -> None:
+        """Keep the latest known run of every declared workflow and drop undeclared ones."""
+        try:
+            with self._transaction():
+                stored = self._db.execute(
+                    "SELECT repo, workflow FROM workflow_runs WHERE project_id = ?", (project.id,)
+                ).fetchall()
+                self._db.executemany(
+                    "DELETE FROM workflow_runs WHERE project_id = ? AND workflow = ?",
+                    [
+                        (project.id, row["workflow"])
+                        for row in stored
+                        if row["repo"] != source.repo or row["workflow"] not in source.workflows
+                    ],
+                )
+                self._db.executemany(
+                    "INSERT OR REPLACE INTO workflow_runs (project_id, project_name, repo,"
+                    " workflow, run_id, run_attempt, event, branch, status, conclusion,"
+                    " started_utc, finished_utc, imported_utc)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (
+                            project.id,
+                            project.name,
+                            run.repo,
+                            run.workflow,
+                            run.run_id,
+                            run.run_attempt,
+                            run.event,
+                            run.branch,
+                            run.status,
+                            run.conclusion,
+                            format_utc(run.started_at),
+                            format_utc(run.finished_at) if run.finished_at else None,
+                            format_utc(now),
+                        )
+                        for run in runs
+                    ],
+                )
+        except sqlite3.Error as exc:
+            raise StateError(f"cannot record workflow runs: {exc}") from exc
+
     # Queries
+
+    def workflow_runs(self) -> list[ImportedRun]:
+        rows = self._db.execute("SELECT * FROM workflow_runs ORDER BY project_id, workflow")
+        return [
+            ImportedRun(
+                project_id=row["project_id"],
+                project_name=row["project_name"],
+                imported_at=parse_utc(row["imported_utc"]),
+                run=WorkflowRun(
+                    repo=row["repo"],
+                    workflow=row["workflow"],
+                    run_id=row["run_id"],
+                    run_attempt=row["run_attempt"],
+                    event=row["event"],
+                    branch=row["branch"],
+                    status=row["status"],
+                    conclusion=row["conclusion"],
+                    started_at=parse_utc(row["started_utc"]),
+                    finished_at=_optional_utc(row["finished_utc"]),
+                ),
+            )
+            for row in rows
+        ]
 
     def latest_check_runs(self) -> list[CheckRun]:
         """Results of the most recent run of every project, in contract order."""

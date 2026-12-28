@@ -1,0 +1,25 @@
+{
+  "total_count": 2,
+  "workflow_runs": [
+    {
+      "id": 52382393746,
+      "name": "Monitor",
+      "head_branch": "main",
+      "head_sha": "4766aaf126bc91f4d9dd524d0d4121dde6bc6d59098941b26c60d710fe6b3c81",
+      "path": ".github/workflows/monitor.yml",
+      "display_title": "Monitor",
+      "run_number": 2,
+      "event": "schedule",
+      "status": "completed",
+      "conclusion": "success",
+      "workflow_id": 472086804,
+      "html_url": "https://github.com/octo/shop/actions/runs/52382393746",
+      "pull_requests": [],
+      "created_at": "2026-12-28T20:47:23Z",
+      "updated_at": "2026-12-28T20:47:59Z",
+      "run_attempt": 1,
+      "run_started_at": "2026-12-28T20:47:23Z",
+      "previous_attempt_url": null
+    }
+  ]
+}

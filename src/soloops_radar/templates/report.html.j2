@@ -34,6 +34,7 @@ time, .nowrap { white-space: nowrap; }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 20px; margin: 12px 0 0; font-size: 14px; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; }
+a { color: #8ab4f8; }
 p { margin: 8px 0 0; overflow-wrap: anywhere; }
 </style>
 </head>
@@ -56,14 +57,39 @@ p { margin: 8px 0 0; overflow-wrap: anywhere; }
 {% if project.active_incidents %}
 <span class="tag bad">{{ project.active_incidents }} active incident{{ '' if project.active_incidents == 1 else 's' }}</span>
 {% else %}
-<span class="tag good">Healthy</span>
+<span class="tag good">No active incidents</span>
 {% endif %}
 </div>
 <dl class="facts">
-<dt>Last run</dt><dd>{{ when(project.last_run_at) }}</dd>
+{% if project.workflows %}
+<dt>Last workflow run</dt><dd>{{ when(project.last_workflow_run_at) }}</dd>
+{% endif %}
+<dt>Last run in data</dt><dd>{{ when(project.last_run_at) }}</dd>
 <dt>Last useful data</dt><dd>{{ when(project.last_useful_data_at) }}</dd>
 <dt>Checked by Radar</dt><dd>{{ when(project.checked_at) }}</dd>
 </dl>
+{% if project.workflows %}
+<div class="scroll">
+<table>
+<thead><tr><th>Workflow</th><th>Result</th><th>Trigger</th><th>Started</th><th>Duration</th><th>Run</th><th>Imported</th></tr></thead>
+<tbody>
+{% for item in project.workflows %}
+{% set run = item.run %}
+<tr>
+<td>{{ run.workflow }}</td>
+<td class="{{ 'good' if run.conclusion == 'success' else ('bad' if run.conclusion in ('failure', 'timed_out', 'startup_failure') else 'warn') }}">{{ run.result }}</td>
+<td>{{ run.event }}{% if run.branch %} on {{ run.branch }}{% endif %}</td>
+<td>{{ when(run.started_at) }}</td>
+<td class="nowrap">{{ run.duration | duration if run.duration is not none else 'none' }}</td>
+<td><a href="{{ run.url }}" rel="noreferrer">{{ run.run_id }}</a></td>
+<td>{{ when(item.imported_at) }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+{% if project.runs %}
 <div class="scroll">
 <table>
 <thead><tr><th>Check</th><th>Entity</th><th>Status</th><th>Last run</th><th>Last useful data</th></tr></thead>
@@ -80,9 +106,10 @@ p { margin: 8px 0 0; overflow-wrap: anywhere; }
 </tbody>
 </table>
 </div>
+{% endif %}
 </section>
 {% else %}
-<p class="muted">No checks recorded yet.</p>
+<p class="muted">Nothing recorded yet.</p>
 {% endfor %}
 
 <h2>Active incidents</h2>
