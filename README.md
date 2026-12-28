@@ -65,3 +65,5 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy --strict src/
 ```
+
+CI runs the same four commands on every pull request and on pushes to `main`.
