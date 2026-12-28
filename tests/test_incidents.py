@@ -144,6 +144,7 @@ def test_database_settings_and_tables(store: IncidentStore, db: Path) -> None:
     }
     assert tables == {
         "schema_meta",
+        "workflow_runs",
         "check_runs",
         "incidents",
         "incident_events",

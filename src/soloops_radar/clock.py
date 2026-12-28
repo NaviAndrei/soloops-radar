@@ -1,7 +1,7 @@
 """UTC clock abstraction and timestamp helpers."""
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 type Clock = Callable[[], datetime]
 
@@ -35,6 +35,15 @@ def parse_utc(value: str) -> datetime:
 def format_utc(moment: datetime) -> str:
     """Fixed-width UTC text, so stored timestamps also sort chronologically."""
     return moment.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def format_duration(duration: timedelta) -> str:
+    seconds = max(0, int(duration.total_seconds()))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m {seconds % 60:02}s"
+    return f"{seconds // 3600}h {seconds % 3600 // 60:02}m"
 
 
 def format_age(moment: datetime, now: datetime) -> str:

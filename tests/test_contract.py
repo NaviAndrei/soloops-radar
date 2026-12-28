@@ -72,6 +72,10 @@ def _set(*keys: str | int, value: object) -> Callable[[dict[str, Any]], None]:
     return mutate
 
 
+def _github(repo: str, *workflows: str) -> Callable[[dict[str, Any]], None]:
+    return _set("github_actions", value={"repo": repo, "workflows": list(workflows)})
+
+
 @pytest.mark.parametrize(
     ("mutate", "expected"),
     [
@@ -89,6 +93,11 @@ def _set(*keys: str | int, value: object) -> Callable[[dict[str, Any]], None]:
         (_set("checks", 1, "id", value="runs"), "duplicate check id: runs"),
         (_set("checks", 1, "table", value="prices; DROP TABLE prices"), "table"),
         (_set("checks", 1, "timestamp_field", value='seen_at" --'), "timestamp_field"),
+        (_set("github_actions", value={"repo": "o/r", "workflows": []}), "workflows"),
+        (_github("o/..", "ci.yml"), "github_actions.repo"),
+        (_github("https://github.com/o/r", "ci.yml"), "github_actions.repo"),
+        (_github("o/r", "../ci.yml"), "github_actions.workflows.0"),
+        (_github("o/r", "ci.yml", "ci.yml"), "duplicate workflow: ci.yml"),
     ],
 )
 def test_invalid_contracts_name_the_problem(
