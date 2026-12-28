@@ -1,0 +1,40 @@
+# Demo contract. Create its data with: uv run python examples/seed_demo.py
+# Relative paths are resolved from the directory that contains this file.
+schema_version: 1
+
+project:
+  id: bf-price-monitor
+  name: Black Friday Price Monitor
+  repo: NaviAndrei/bf-price-monitor
+
+runtimes:
+  - id: gha-self-hosted
+    type: github_actions
+    active: true
+    owns_jobs: [poll-prices]
+    owns_channels: [telegram-deals-bot]
+  # Declared active on purpose: two owners for the same bot raise dual_owner_conflict.
+  - id: docker-poller
+    type: docker
+    active: true
+    owns_jobs: [refresh-dashboard]
+    owns_channels: [telegram-deals-bot]
+
+checks:
+  # One record per store per run. A run that parsed 0 products is not useful output.
+  - id: site-runs
+    kind: jsonl_freshness
+    path: data/site_runs.jsonl
+    timestamp_field: finished_at
+    max_age_hours: 26
+    entity_field: store
+    expected_entities: [emag, flanco, pcgarage]
+    filter_positive_field: products_parsed
+
+  - id: price-observations
+    kind: sqlite_freshness
+    path: data/observations.db
+    table: price_observations
+    timestamp_field: observed_at
+    max_age_hours: 26
+    where_positive_column: price_ron
