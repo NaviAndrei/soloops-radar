@@ -1,0 +1,145 @@
+{% macro when(moment) %}
+{% if moment %}<time datetime="{{ moment.isoformat() }}">{{ moment | utc }}</time> <span class="muted">{{ moment | age }}</span>{% else %}<span class="muted">none</span>{% endif %}
+{% endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>SoloOps Radar report</title>
+<style>
+:root { --bg: #0f1318; --panel: #171d24; --line: #2b343f; --text: #e4e9ee; --muted: #9aa7b4; --bad: #ff8a80; --good: #7bd8a0; --warn: #f3c969; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 1120px; margin: 0 auto; padding: 32px 20px 64px; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 19px; margin: 40px 0 12px; }
+h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+.muted { color: var(--muted); }
+.totals { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 20px 0 0; }
+.totals div { display: flex; flex-direction: column-reverse; }
+.totals dd { margin: 0; font-size: 26px; font-weight: 600; }
+.totals dt { color: var(--muted); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+.head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.tag { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.bad { color: var(--bad); } .good { color: var(--good); } .warn { color: var(--warn); }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 16px 8px 0; border-top: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 500; border-top: 0; white-space: nowrap; }
+time, .nowrap { white-space: nowrap; }
+.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 20px; margin: 12px 0 0; font-size: 14px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; font-family: ui-monospace, Consolas, monospace; }
+p { margin: 8px 0 0; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+<h1>SoloOps Radar</h1>
+<div class="muted">Generated {{ now | utc }}</div>
+<dl class="totals">
+<div><dt>Projects</dt><dd>{{ projects | length }}</dd></div>
+<div><dt>Active incidents</dt><dd class="{{ 'bad' if active else 'good' }}">{{ active | length }}</dd></div>
+<div><dt>Recovered incidents</dt><dd>{{ past | length }}</dd></div>
+<div><dt>Pending notifications</dt><dd>{{ pending_count }}</dd></div>
+</dl>
+
+<h2>Projects</h2>
+{% for project in projects %}
+<section class="panel">
+<div class="head">
+<h3>{{ project.name }}</h3>
+{% if project.active_incidents %}
+<span class="tag bad">{{ project.active_incidents }} active incident{{ '' if project.active_incidents == 1 else 's' }}</span>
+{% else %}
+<span class="tag good">Healthy</span>
+{% endif %}
+</div>
+<dl class="facts">
+<dt>Last run</dt><dd>{{ when(project.last_run_at) }}</dd>
+<dt>Last useful data</dt><dd>{{ when(project.last_useful_data_at) }}</dd>
+<dt>Checked by Radar</dt><dd>{{ when(project.checked_at) }}</dd>
+</dl>
+<div class="scroll">
+<table>
+<thead><tr><th>Check</th><th>Entity</th><th>Status</th><th>Last run</th><th>Last useful data</th></tr></thead>
+<tbody>
+{% for run in project.runs %}
+<tr>
+<td>{{ run.check_id }}</td>
+<td>{{ run.entity }}</td>
+<td class="{{ 'good' if run.ok else 'bad' }}">{{ 'OK' if run.ok else 'Failing' }}</td>
+<td>{{ when(run.last_run_at) }}</td>
+<td>{{ when(run.last_useful_data_at) }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</section>
+{% else %}
+<p class="muted">No checks recorded yet.</p>
+{% endfor %}
+
+<h2>Active incidents</h2>
+{% for incident in active %}
+<article class="panel">
+<div class="head">
+<h3>{{ incident.incident_key }}</h3>
+<span class="tag bad">{{ incident.kind }}</span>
+<span class="muted">episode {{ incident.episode_number }}</span>
+{% if incident.incident_key not in evaluated_keys %}
+<span class="tag warn">Not evaluated in the latest run</span>
+{% endif %}
+</div>
+<p>{{ incident.summary }}</p>
+<dl class="facts">
+<dt>opened</dt><dd>{{ when(incident.opened_at) }}</dd>
+<dt>last seen</dt><dd>{{ when(incident.last_seen_at) }}</dd>
+{% for name, value in incident.evidence.items() %}
+<dt>{{ name }}</dt><dd>{{ value | join(', ') if value is sequence and value is not string else ('none' if value is none else value) }}</dd>
+{% endfor %}
+</dl>
+</article>
+{% else %}
+<p class="muted">No active incidents.</p>
+{% endfor %}
+
+<h2>Past incidents</h2>
+{% if past %}
+<div class="panel scroll">
+<table>
+<thead><tr><th>Incident</th><th>Episode</th><th>Opened</th><th>Recovered</th><th>Last failure</th></tr></thead>
+<tbody>
+{% for incident in past %}
+<tr><td>{{ incident.incident_key }}</td><td>{{ incident.episode_number }}</td><td>{{ when(incident.opened_at) }}</td><td>{{ when(incident.recovered_at) }}</td><td>{{ incident.summary }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">No past incidents.</p>
+{% endif %}
+
+<h2>Incident timeline</h2>
+{% if events %}
+<div class="panel scroll">
+<table>
+<thead><tr><th>Time</th><th>Event</th><th>Incident</th><th>Episode</th><th>Detail</th></tr></thead>
+<tbody>
+{% for event in events %}
+<tr><td>{{ when(event.occurred_at) }}</td><td class="{{ 'good' if event.event_type == 'recovered' else 'bad' }}">{{ event.event_type }}</td><td>{{ event.incident_key }}</td><td>{{ event.episode_number }}</td><td>{{ event.summary }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">No events yet.</p>
+{% endif %}
+</main>
+</body>
+</html>
