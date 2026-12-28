@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# Local state and generated output
+*.db
+*.db-shm
+*.db-wal
+/report.html
+/examples/data/
