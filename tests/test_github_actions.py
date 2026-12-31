@@ -47,7 +47,8 @@ def github(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeGitHub]:
             headers = {name.lower(): value for name, value in self.headers.items()}
             fake.requests.append((self.command, self.path, headers))
             workflow = self.path.split("/workflows/")[-1].split("/")[0]
-            status, body, extra = fake.responses.get(workflow, (404, b"{}", {}))
+            key = f"{workflow}?success" if "status=success" in self.path else workflow
+            status, body, extra = fake.responses.get(key, (404, b"{}", {}))
             self.send_response(status)
             for name, value in extra.items():
                 self.send_header(name, value)
@@ -76,12 +77,17 @@ def payload(**changes: object) -> dict[str, Any]:
     return data
 
 
-def write_contract(directory: Path, workflows: list[str], repo: str = REPO) -> Path:
+def write_contract(
+    directory: Path, workflows: list[str], repo: str = REPO, max_age: float | None = None
+) -> Path:
     path = directory / "ops-contract.yaml"
+    source: dict[str, object] = {"repo": repo, "workflows": workflows}
+    if max_age is not None:
+        source["max_success_age_hours"] = max_age
     data = {
         "schema_version": 1,
         "project": {"id": "shop", "name": "Shop"},
-        "github_actions": {"repo": repo, "workflows": workflows},
+        "github_actions": source,
     }
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     return path

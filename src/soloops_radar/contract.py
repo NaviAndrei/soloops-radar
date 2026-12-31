@@ -54,6 +54,8 @@ class Runtime(StrictModel):
 class GitHubActions(StrictModel):
     repo: RepoName
     workflows: list[WorkflowFile] = Field(min_length=1)
+    # Without it, runs are only imported and shown.
+    max_success_age_hours: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _check_workflows(self) -> Self:

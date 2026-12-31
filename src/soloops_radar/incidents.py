@@ -6,7 +6,7 @@ with the same incident_key and the next episode_number.
 
 import json
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -16,6 +16,7 @@ from typing import Self
 from soloops_radar.checkers.base import CheckResult, Evidence
 from soloops_radar.checkers.ownership import OWNERSHIP_CHECK_ID
 from soloops_radar.checkers.sqlite_ro import connect_read_only
+from soloops_radar.checkers.workflows import WORKFLOW_CHECK_ID
 from soloops_radar.clock import format_utc, parse_utc
 from soloops_radar.contract import GitHubActions, Project
 from soloops_radar.github_actions import WorkflowRun
@@ -108,6 +109,10 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         )
         """,
     ),
+    (
+        "ALTER TABLE workflow_runs ADD COLUMN last_success_utc TEXT",
+        "ALTER TABLE workflow_runs ADD COLUMN max_success_age_hours REAL",
+    ),
 )
 
 
@@ -172,6 +177,8 @@ class ImportedRun:
     project_name: str
     imported_at: datetime
     run: WorkflowRun
+    last_success_at: datetime | None
+    max_success_age_hours: float | None
 
 
 class IncidentStore:
@@ -284,29 +291,32 @@ class IncidentStore:
     # State machine
 
     def record_run(
-        self, project: Project, results: Sequence[CheckResult], now: datetime
+        self,
+        project: Project,
+        results: Sequence[CheckResult],
+        now: datetime,
+        *,
+        monitored_workflows: Collection[str] | None = None,
     ) -> RunOutcome:
-        """Store results and apply incident transitions in a single transaction."""
+        """Store results and apply incident transitions in a single transaction.
+
+        Workflow incidents are evaluated by ``record_workflow_runs``. Here they are only
+        closed when ``monitored_workflows`` is given and no longer lists them.
+        """
         outcome = RunOutcome()
         try:
             with self._transaction():
                 self._insert_check_runs(project, results, now)
                 still_open = self._open_incidents(project.id)
-                for result in results:
-                    current = still_open.pop(result.incident_key, None)
-                    if result.ok and current is not None:
-                        self._recover(current, result.summary, result.evidence, now)
-                        outcome.recovered.append(result.incident_key)
-                    elif not result.ok and current is not None:
-                        self._touch(current, result, now)
-                        outcome.ongoing.append(result.incident_key)
-                    elif not result.ok:
-                        episode = self._open_episode(result, now)
-                        (outcome.opened if episode == 1 else outcome.reopened).append(
-                            result.incident_key
-                        )
+                self._apply(results, still_open, now, outcome)
                 for key, incident in still_open.items():
-                    if incident["check_id"] == OWNERSHIP_CHECK_ID:
+                    if incident["check_id"] == WORKFLOW_CHECK_ID:
+                        if (
+                            monitored_workflows is not None
+                            and incident["entity"] not in monitored_workflows
+                        ):
+                            self._unmonitor(incident, now, outcome)
+                    elif incident["check_id"] == OWNERSHIP_CHECK_ID:
                         # The contract is the evidence: an undeclared resource has no owners.
                         self._recover(incident, "resource is no longer declared", {}, now)
                         outcome.recovered.append(key)
@@ -316,6 +326,30 @@ class IncidentStore:
         except sqlite3.Error as exc:
             raise StateError(f"cannot record run: {exc}") from exc
         return outcome
+
+    def _apply(
+        self,
+        results: Sequence[CheckResult],
+        still_open: dict[str, sqlite3.Row],
+        now: datetime,
+        outcome: RunOutcome,
+    ) -> None:
+        """Apply one transition per result, removing evaluated keys from ``still_open``."""
+        for result in results:
+            current = still_open.pop(result.incident_key, None)
+            if result.ok and current is not None:
+                self._recover(current, result.summary, result.evidence, now)
+                outcome.recovered.append(result.incident_key)
+            elif not result.ok and current is not None:
+                self._touch(current, result, now)
+                outcome.ongoing.append(result.incident_key)
+            elif not result.ok:
+                episode = self._open_episode(result, now)
+                (outcome.opened if episode == 1 else outcome.reopened).append(result.incident_key)
+
+    def _unmonitor(self, incident: sqlite3.Row, now: datetime, outcome: RunOutcome) -> None:
+        self._recover(incident, "workflow is no longer monitored", {}, now)
+        outcome.recovered.append(incident["incident_key"])
 
     def _insert_check_runs(
         self, project: Project, results: Sequence[CheckResult], now: datetime
@@ -452,8 +486,19 @@ class IncidentStore:
         source: GitHubActions,
         runs: Sequence[WorkflowRun],
         now: datetime,
-    ) -> None:
-        """Keep the latest known run of every declared workflow and drop undeclared ones."""
+        *,
+        results: Sequence[CheckResult] = (),
+        successes: Mapping[str, datetime] | None = None,
+        never_run: Collection[str] = (),
+    ) -> RunOutcome:
+        """Keep the latest known run of every declared workflow and update its incidents.
+
+        A declared workflow with neither a run nor a result could not be read, so its
+        stored run and its incident are left as they are.
+        """
+        outcome = RunOutcome()
+        successes = successes or {}
+        monitored = source.workflows if source.max_success_age_hours is not None else []
         try:
             with self._transaction():
                 stored = self._db.execute(
@@ -464,14 +509,17 @@ class IncidentStore:
                     [
                         (project.id, row["workflow"])
                         for row in stored
-                        if row["repo"] != source.repo or row["workflow"] not in source.workflows
+                        if row["repo"] != source.repo
+                        or row["workflow"] not in source.workflows
+                        or row["workflow"] in never_run
                     ],
                 )
                 self._db.executemany(
                     "INSERT OR REPLACE INTO workflow_runs (project_id, project_name, repo,"
                     " workflow, run_id, run_attempt, event, branch, status, conclusion,"
-                    " started_utc, finished_utc, imported_utc)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " started_utc, finished_utc, imported_utc, last_success_utc,"
+                    " max_success_age_hours)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [
                         (
                             project.id,
@@ -487,12 +535,28 @@ class IncidentStore:
                             format_utc(run.started_at),
                             format_utc(run.finished_at) if run.finished_at else None,
                             format_utc(now),
+                            format_utc(successes[run.workflow])
+                            if run.workflow in successes
+                            else None,
+                            source.max_success_age_hours,
                         )
                         for run in runs
                     ],
                 )
+                still_open = {
+                    key: incident
+                    for key, incident in self._open_incidents(project.id).items()
+                    if incident["check_id"] == WORKFLOW_CHECK_ID
+                }
+                self._apply(results, still_open, now, outcome)
+                for key, incident in still_open.items():
+                    if incident["entity"] not in monitored:
+                        self._unmonitor(incident, now, outcome)
+                    else:
+                        outcome.unevaluated.append(key)
         except sqlite3.Error as exc:
             raise StateError(f"cannot record workflow runs: {exc}") from exc
+        return outcome
 
     # Queries
 
@@ -515,6 +579,8 @@ class IncidentStore:
                     started_at=parse_utc(row["started_utc"]),
                     finished_at=_optional_utc(row["finished_utc"]),
                 ),
+                last_success_at=_optional_utc(row["last_success_utc"]),
+                max_success_age_hours=row["max_success_age_hours"],
             )
             for row in rows
         ]

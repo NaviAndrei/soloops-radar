@@ -10,6 +10,7 @@ from typing import Annotated, NoReturn
 import typer
 
 from soloops_radar.checkers import CheckResult, run_checks
+from soloops_radar.checkers.workflows import check_workflow
 from soloops_radar.clock import (
     Clock,
     fixed_clock,
@@ -70,19 +71,27 @@ def check(contract_path: ContractPath, db: DbPath, now: NowText = None) -> None:
     results = run_checks(contract, base_dir, moment)
     try:
         with IncidentStore.open(db) as store:
-            outcome = store.record_run(contract.project, results, moment)
+            source = contract.github_actions
+            monitored = (
+                source.workflows if source and source.max_success_age_hours is not None else []
+            )
+            outcome = store.record_run(
+                contract.project, results, moment, monitored_workflows=monitored
+            )
+            active = _active_count(store, contract)
             pending = len(store.pending_notifications())
     except StateError as exc:
         _fail(str(exc))
-    _print_run(contract, results, outcome, pending, moment)
+    _print_run(contract, results, outcome, active, pending, moment)
 
 
 @app.command("import-actions")
 def import_actions(contract_path: ContractPath, db: DbPath) -> None:
     """Import the latest run of each declared GitHub Actions workflow.
 
-    Only sends GET requests. Reads an optional token from GITHUB_TOKEN. Exits 1 when any
-    workflow could not be read; its previously imported run is kept.
+    With max_success_age_hours, a workflow without a recent successful run opens an
+    incident. Only sends GET requests. Reads an optional token from GITHUB_TOKEN. Exits 1
+    when any workflow could not be read; its previous run and incident are kept.
     """
     contract = _load(contract_path)
     source = contract.github_actions
@@ -94,15 +103,38 @@ def import_actions(contract_path: ContractPath, db: DbPath) -> None:
     except ImportFailure as exc:
         _fail(str(exc))
 
+    limit = source.max_success_age_hours
+    now = system_clock()
     runs: list[WorkflowRun] = []
+    results: list[CheckResult] = []
+    successes: dict[str, datetime] = {}
+    never_run: list[str] = []
     failures: list[str] = []
     for workflow in source.workflows:
         try:
             run = fetch_latest_run(source.repo, workflow, token)
+            success = run if run and run.conclusion == "success" else None
+            if limit is not None and run is not None and success is None:
+                success = fetch_latest_run(source.repo, workflow, token, successful=True)
         except ImportFailure as exc:
             failures.append(f"{workflow}: {exc}")
             continue
+        if success is not None:
+            successes[workflow] = success.started_at
+        if limit is not None:
+            results.append(
+                check_workflow(
+                    project_id=contract.project.id,
+                    repo=source.repo,
+                    workflow=workflow,
+                    latest=run,
+                    last_success=success,
+                    max_age_hours=limit,
+                    now=now,
+                )
+            )
         if run is None:
+            never_run.append(workflow)
             typer.echo(f"{workflow}: no runs found")
             continue
         runs.append(run)
@@ -112,9 +144,25 @@ def import_actions(contract_path: ContractPath, db: DbPath) -> None:
         )
     try:
         with IncidentStore.open(db) as store:
-            store.record_workflow_runs(contract.project, source, runs, system_clock())
+            outcome = store.record_workflow_runs(
+                contract.project,
+                source,
+                runs,
+                now,
+                results=results,
+                successes=successes,
+                never_run=never_run,
+            )
+            active = _active_count(store, contract)
+            pending = len(store.pending_notifications())
     except StateError as exc:
         _fail(str(exc))
+    transitions = _transitions(outcome)
+    for result in results:
+        status = "ok" if result.ok else "FAIL"
+        label = transitions.get(result.incident_key, "-")
+        typer.echo(f"{status}  {label}  {result.summary}")
+    typer.echo(f"Active incidents: {active}. Pending notifications: {pending}.")
     if failures:
         _fail("some workflows were not imported\n  " + "\n  ".join(failures))
 
@@ -169,14 +217,15 @@ def _fail(message: str) -> NoReturn:
     raise typer.Exit(code=1)
 
 
-def _print_run(
-    contract: Contract,
-    results: list[CheckResult],
-    outcome: RunOutcome,
-    pending: int,
-    moment: datetime,
-) -> None:
-    transitions = {
+def _active_count(store: IncidentStore, contract: Contract) -> int:
+    return sum(
+        incident.status == "open" and incident.project_id == contract.project.id
+        for incident in store.incidents()
+    )
+
+
+def _transitions(outcome: RunOutcome) -> dict[str, str]:
+    return {
         key: label
         for label, keys in (
             ("opened", outcome.opened),
@@ -186,6 +235,17 @@ def _print_run(
         )
         for key in keys
     }
+
+
+def _print_run(
+    contract: Contract,
+    results: list[CheckResult],
+    outcome: RunOutcome,
+    active: int,
+    pending: int,
+    moment: datetime,
+) -> None:
+    transitions = _transitions(outcome)
     rows = [("STATUS", "INCIDENT", "CHECK", "ENTITY", "DETAIL")]
     rows += [
         (
@@ -204,7 +264,6 @@ def _print_run(
         typer.echo("  ".join([*cells, row[4]]))
     for key in outcome.unevaluated:
         typer.echo(f"Warning: {key} is still open but was not evaluated in this run")
-    active = sum(not result.ok for result in results) + len(outcome.unevaluated)
     typer.echo(f"Active incidents: {active}. Pending notifications: {pending}.")
 
 

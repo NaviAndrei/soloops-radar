@@ -48,6 +48,7 @@ disappears from the source is then no longer checked, so list the ones you depen
 github_actions:
   repo: owner/name
   workflows: [monitor.yml]
+  max_success_age_hours: 30  # optional
 ```
 
 ```shell
@@ -63,7 +64,12 @@ every trigger and branch, so a workflow that also runs on pull requests may show
 - If a workflow cannot be read, its previous run is kept, the others are still imported and
   the command exits 1. The report shows when each run was imported.
 - Duration is approximate: it ends at the last update GitHub reports for the run.
-- A failed workflow is shown in the report but does not open an incident yet.
+- With `max_success_age_hours`, a workflow without a successful run started in that time
+  opens one incident, whether it failed or stopped running. It recovers on the next success.
+  The limit applies to every listed workflow and counts success on any branch or trigger.
+- It is evaluated only when `import-actions` runs. If GitHub cannot be read, the incident
+  keeps its state.
+- Without the limit, a failed workflow is shown in the report but opens no incident.
 
 ## Behavior
 
