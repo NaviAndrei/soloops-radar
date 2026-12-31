@@ -42,7 +42,9 @@ def render_report(store: IncidentStore, now: datetime) -> str:
         active=active,
         past=[incident for incident in incidents if incident.status == "recovered"],
         events=store.events(),
-        evaluated_keys={run.incident_key for run in runs},
+        # Workflow incidents are evaluated by import-actions, not by check runs.
+        evaluated_keys={run.incident_key for run in runs}
+        | {i.incident_key for i in active if i.kind == "workflow_stale"},
         pending_count=len(store.pending_notifications()),
     )
 
@@ -53,6 +55,9 @@ def _projects(
     # A project may have been checked, imported from GitHub, or both.
     names = {item.project_id: item.project_name for item in workflows}
     names.update((run.project_id, run.project_name) for run in runs)
+    # A workflow that never ran leaves only an incident behind.
+    for incident in active:
+        names.setdefault(incident.project_id, incident.project_id)
     views = []
     for project_id, name in sorted(names.items()):
         items = [run for run in runs if run.project_id == project_id]

@@ -77,9 +77,12 @@ def clean_token(value: str | None) -> str | None:
     return token
 
 
-def fetch_latest_run(repo: str, workflow: str, token: str | None) -> WorkflowRun | None:
-    """Return the newest run of ``workflow``, or None when it has never run."""
-    body = _get(f"/repos/{repo}/actions/workflows/{workflow}/runs?per_page=1", token)
+def fetch_latest_run(
+    repo: str, workflow: str, token: str | None, *, successful: bool = False
+) -> WorkflowRun | None:
+    """Return the newest (successful) run of ``workflow``, or None when there is none."""
+    query = "per_page=1&status=success" if successful else "per_page=1"
+    body = _get(f"/repos/{repo}/actions/workflows/{workflow}/runs?{query}", token)
     try:
         runs = _RunsPayload.model_validate(json.loads(body)).workflow_runs
     except (ValueError, ValidationError) as exc:

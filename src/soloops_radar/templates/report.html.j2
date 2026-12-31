@@ -69,15 +69,19 @@ p { margin: 8px 0 0; overflow-wrap: anywhere; }
 <dt>Checked by Radar</dt><dd>{{ when(project.checked_at) }}</dd>
 </dl>
 {% if project.workflows %}
+{% set tracked = project.workflows | rejectattr('max_success_age_hours', 'none') | list %}
 <div class="scroll">
 <table>
-<thead><tr><th>Workflow</th><th>Result</th><th>Trigger</th><th>Started</th><th>Duration</th><th>Run</th><th>Imported</th></tr></thead>
+<thead><tr><th>Workflow</th><th>Result</th>{% if tracked %}<th>Last success</th>{% endif %}<th>Trigger</th><th>Started</th><th>Duration</th><th>Run</th><th>Imported</th></tr></thead>
 <tbody>
 {% for item in project.workflows %}
 {% set run = item.run %}
 <tr>
 <td>{{ run.workflow }}</td>
 <td class="{{ 'good' if run.conclusion == 'success' else ('bad' if run.conclusion in ('failure', 'timed_out', 'startup_failure') else 'warn') }}">{{ run.result }}</td>
+{% if tracked %}
+<td>{{ when(item.last_success_at) }}</td>
+{% endif %}
 <td>{{ run.event }}{% if run.branch %} on {{ run.branch }}{% endif %}</td>
 <td>{{ when(run.started_at) }}</td>
 <td class="nowrap">{{ run.duration | duration if run.duration is not none else 'none' }}</td>

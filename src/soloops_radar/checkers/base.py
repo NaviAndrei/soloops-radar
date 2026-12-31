@@ -10,7 +10,9 @@ from typing import Literal
 from soloops_radar.clock import format_age, format_utc, parse_utc
 from soloops_radar.contract import FreshnessCheck
 
-type IncidentKind = Literal["stale_output", "source_unavailable", "dual_owner_conflict"]
+type IncidentKind = Literal[
+    "stale_output", "source_unavailable", "dual_owner_conflict", "workflow_stale"
+]
 type EvidenceValue = str | int | float | bool | list[str] | None
 type Evidence = dict[str, EvidenceValue]
 
